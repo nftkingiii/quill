@@ -68,7 +68,7 @@ export async function run(task: Task, query: URLSearchParams, deps: Deps): Promi
     if (task.intent === "CONTENT_EXTRACTION_GENERAL" && /^https?:\/\/\S+$/i.test(ctx.text)) {
       try {
         const page = await (deps.readPage ?? readPage)(ctx.text);
-        [ctx.text, params.page_url, params.page_title] = [page.text, page.url, page.title];
+        [ctx.text, params.page_url, params.page_title] = [page.title ? `Title: ${page.title}\n${page.text}` : page.text, page.url, page.title];
       } catch (e) {
         throw new BadRequest(`the URL could not be read: ${(e as Error).message}`);
       }

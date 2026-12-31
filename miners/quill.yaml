@@ -472,7 +472,7 @@ output_schema:
       description: "The text with the corrections applied"
     errors:
       type: array
-      description: "original, correction, start, end, type, explanation"
+      description: "original, correction, start, end, type"
     error_count:
       type: number
       description: "How many"

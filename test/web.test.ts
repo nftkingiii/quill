@@ -11,4 +11,5 @@ test("only public addresses may be read", async () => {
 
 test("a page is reduced to its words", () => {
   assert.deepEqual(readable("<html><head><title>A &amp; B</title></head><body><script>x()</script><p>One</p><p>Two&#33;</p></body></html>"), { title: "A & B", text: "One\nTwo!" });
+  assert.deepEqual(readable("<h2 class=x>Head</h2><p>Body</p>"), { title: "", text: "# Head\nBody" });
 });

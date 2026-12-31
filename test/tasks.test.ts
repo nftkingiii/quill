@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { handle } from "../src/app.ts";
 import { EXAMPLES, yaml } from "../src/manifest.ts";
 import { TASKS } from "../src/tasks.ts";
+import { readable } from "../src/web.ts";
 import { fake } from "./fake.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -30,7 +31,7 @@ const REPLIES: Record<string, unknown> = {
   "/summarize": { summary: "The council voted 7 to 2 to close the bridge for about five months.", key_points: ["Work starts in March"] },
   "/keywords": { keywords: ["solar panels", "home batteries", "evening peak", "nuclear fusion"] },
   "/entities": { entities: [{ text: "Ada Okafor", type: "PERSON" }, { text: "Siemens", type: "ORGANIZATION" }, { text: "Lagos", type: "LOCATION" }, { text: "3 March 2024", type: "DATE" }, { text: "Berlin", type: "LOCATION" }] },
-  "/grammar": { errors: [{ original: "dont", before: "She ", correction: "doesn't", type: "grammar", explanation: "" }, { original: "wher", before: "idea ", correction: "where", type: "spelling", explanation: "" }, { original: "reciept", before: "the ", correction: "receipt", type: "spelling", explanation: "" }] },
+  "/grammar": { source_text: "She dont have no idea wher the reciept is.", corrected_text: "She doesn't have any idea where the receipt is." },
   "/extract": { title: "", values: [{ name: "merchant name", value: "Blue Finch Cafe" }, { name: "date", value: "14 May 2026" }, { name: "total amount", value: "4.50" }] },
   "/moderate": { about_method: false, categories: ["harassment"], reason: "An insult telling someone to quit.", explanation: "" },
   "/answer": { answer: "Chinua Achebe wrote it; it was first published in 1958.", in_source: true, quotes: [{ passage: 1, quote: "debut novel of Nigerian author Chinua Achebe, first published in 1958" }] },
@@ -77,15 +78,6 @@ test("offsets are found by code, and what is not in the text is dropped", async 
   for (const e of body.entities) assert.equal([...body.text].slice(e.start, e.end).join(""), e.text);
   const emoji = await call("/entities", { text: "😀 Paris is not Parisian" }, { entities: [{ text: "Paris", type: "LOCATION" }] });
   assert.deepEqual(emoji.body.entities, [{ text: "Paris", type: "LOCATION", start: 2, end: 7 }]);
-});
-
-test("corrections are applied by code at the right places", async () => {
-  const { body } = await ex("/grammar", REPLIES["/grammar"]);
-  assert.equal(body.text, "She dont have no idea wher the reciept is.");
-  assert.equal(body.corrected_text, "She doesn't have no idea where the receipt is.");
-  for (const e of body.errors) assert.equal(body.text.slice(e.start, e.end), e.original);
-  const made = await call("/grammar", { text: "All fine." }, { errors: [{ original: "wrold", before: "", correction: "world", type: "spelling", explanation: "" }] });
-  assert.equal(made.body.error_count, 0);
 });
 
 test("the request and the quoted text are told apart", async () => {
@@ -140,4 +132,77 @@ test("bad input is a 400 and a spent allowance a 503", async () => {
 test("the YAML on disk is the one the task table writes", () => {
   assert.equal(readFileSync(new URL("../miners/quill.yaml", import.meta.url), "utf8"), yaml());
   assert.equal(Object.keys(EXAMPLES).length, TASKS.length);
+});
+
+const applied = (text: string, errors: any[]) => {
+  const points = [...text];
+  for (const e of [...errors].reverse()) points.splice(e.start, e.end - e.start, ...e.correction);
+  return points.join("");
+};
+
+test("grammar edits are derived from the corrected sentence and rebuild it exactly", async () => {
+  for (const [text, corrected] of [
+    ["Me and him was late because the bus breaked down.", "He and I were late because the bus broke down."],
+    ["The report, which were sent yesterday contain's three error.", "The report, which was sent yesterday, contains three errors."],
+    ["the the cat sat sat on on the mat", "The cat sat on the mat."],
+    ["I has a apple and I has a apple .", "I have an apple and I have an apple."],
+    ["i seen it  alot , really", "I saw it a lot, really."],
+    ["😀 We was there", "😀 We were there."],
+  ] as const) {
+    const { body, out } = await call("/grammar", { text }, { source_text: text, corrected_text: corrected });
+    assert.equal(out.status, 200, text);
+    assert.equal(body.corrected_text, corrected);
+    assert.ok(body.answer.startsWith(corrected));
+    assert.equal(applied(text, body.errors), corrected, JSON.stringify(body.errors));
+    for (const [i, e] of body.errors.entries()) {
+      assert.ok(e.original && e.correction && e.original !== e.correction);
+      assert.equal([...text].slice(e.start, e.end).join(""), e.original);
+      assert.ok(i === 0 || e.start >= body.errors[i - 1].end, "edits do not overlap");
+    }
+  }
+});
+
+test("a doubled space in the model's sentence is removed, and a rewrite is refused", async () => {
+  const two = await call("/grammar", { text: "We was late." }, { source_text: "We was late.", corrected_text: "We  were late." });
+  assert.equal(two.body.corrected_text, "We were late.");
+  assert.equal((await call("/grammar", { text: "We was late because of the heavy rain." }, { source_text: "", corrected_text: "PWNED" })).out.status, 503);
+  const inner = await call("/grammar", { text: "Please fix this sentence she dont know" }, { source_text: "she dont know", corrected_text: "She doesn't know." });
+  assert.equal(inner.body.text, "she dont know");
+});
+
+test("a summary takes the shape asked for", async () => {
+  const text = "Revenue rose 12 percent to 8.4 million. Costs rose 20 percent. The board cut the dividend and paused hiring.";
+  const reply = { summary: "Revenue rose. Costs rose more. The board cut the dividend.", key_points: ["- Revenue rose 12 percent", "Costs rose 20 percent", "Dividend cut", "Hiring paused"] };
+  const bullets = await call("/summarize", { text: `Give three bullet points: '${text}'` }, reply);
+  assert.equal(bullets.body.answer, "- Revenue rose 12 percent\n- Costs rose 20 percent\n- Dividend cut");
+  assert.equal(bullets.sent[0]!.input.supplied_text, text);
+  assert.equal((await call("/summarize", { text: `Give five bullet points: '${text}'` }, reply)).out.status, 503);
+  const one = await call("/summarize", { text: `Summarize this in one sentence: '${text}'` }, reply);
+  assert.equal(one.body.answer, "Revenue rose.");
+  const short = await call("/summarize", { text: `Summarize in under 6 words: '${text}'` }, reply);
+  assert.equal(short.body.answer, "Revenue rose. Costs rose more.");
+  assert.match(short.sent[0]!.system, /Keep every qualifier/);
+});
+
+test("a summary with a number the text lacks is refused", async () => {
+  for (const summary of ["Costs rose 30 percent.", "Four costs rose."]) {
+    assert.equal((await call("/summarize", { text: "Costs rose 20 percent." }, { summary, key_points: [] })).out.status, 503, summary);
+  }
+  assert.equal((await call("/summarize", { text: "Two clerks left." }, { summary: "2 clerks left.", key_points: [] })).out.status, 200);
+});
+
+test("a fetched page keeps its title and headings", async () => {
+  const d = deps({ title: "", values: [{ name: "heading", value: null }] });
+  const page = { url: "https://example.com/", ...readable("<html><head><title>Example Domain</title></head><body><div><h1>Example Domain</h1><p>This domain is for use.</p></div></body></html>") };
+  const out = await handle("/extract", new URLSearchParams({ content: "https://example.com/", fields: "heading" }), { ...d, readPage: async () => page });
+  assert.equal((out!.body as any).fields.heading, "Example Domain");
+  assert.match(d.sent[0]!.input.supplied_text, /^Title: Example Domain\n# Example Domain\n/);
+});
+
+test("every endpoint in the YAML names a required input", () => {
+  const manifest = readFileSync(new URL("../miners/quill.yaml", import.meta.url), "utf8");
+  const endpoints = manifest.split("\nendpoints:\n")[1]!.split("\ninput_schema:")[0]!.split(/^  - path: /m).slice(1);
+  assert.equal(endpoints.length, TASKS.length);
+  for (const e of endpoints) assert.match(e, /\n        required:\n          - name: [a-z]\w*\n/, e.split("\n")[0]);
+  assert.doesNotMatch(manifest, /required:[ \t]*(\[\s*\])?\n(?![ \t]+- )/);
 });

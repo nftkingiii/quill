@@ -34,7 +34,7 @@ export function readable(html: string): { title: string; text: string } {
     return n <= 0x10ffff ? String.fromCodePoint(n) : m;
   });
   const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").trim();
-  const body = html.replace(/<(script|style|noscript|svg|head|nav|footer)\b[\s\S]*?<\/\1>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ").replace(/<\/(p|div|li|tr|h\d)>|<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ");
+  const body = html.replace(/<(script|style|noscript|svg|head|nav|footer)\b[\s\S]*?<\/\1>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ").replace(/<h[1-6]\b[^>]*>/gi, "\n# ").replace(/<\/(p|div|li|tr|h\d)>|<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, " ");
   return { title, text: decode(body).replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim() };
 }
 
