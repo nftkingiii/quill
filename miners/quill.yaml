@@ -1,0 +1,853 @@
+version: "1"
+kind: miner
+id: 7310433
+slug: quill
+protocol: generic
+name: Quill Text Desk
+description: >
+  Text work on whatever you send: translation, sentiment, classification, summaries, keywords, entities with character
+  offsets, grammar with correction offsets, field extraction, moderation, question answering and writing, and more.
+  Google Gemini writes the answers. Code then checks them against your text: offsets, corrections and quotations are
+  found by code, an extracted field that is not in the text is null, and when no model can answer you get a 503, never
+  a stand-in answer.
+base_url: https://quill.up.railway.app
+
+rate_limit_per_sec: 1
+cache_ttl_sec: 0
+circuit_threshold: 5
+circuit_cooldown_seconds: 30
+
+docs:
+  website: https://quill.up.railway.app/
+
+limitations:
+  - code: MODEL_READER
+    message: >
+      What you send (and, for open questions, the encyclopedia passages read) goes to Google's Gemini API, which writes
+      the answers. On Google's unpaid tier it may be used to improve its products and be read by human reviewers, so do
+      not send personal or confidential information. An open question without context is also sent to Wikipedia search,
+      and a URL given to /extract is fetched.
+  - code: SHARED_FREE_LIMIT
+    message: the free model allowance is small and shared; when it is used up the answer is HTTP 503 with a Retry-After.
+  - code: MODEL_JUDGEMENT
+    message: a model can misjudge or mistranslate; code checks only what can be checked against the text. Code is not compiled or run, and no action is ever carried out.
+  - code: MAX_PARAM_LENGTH
+    message: each parameter is read up to 12000 characters; longer ones are refused
+    param: text
+    property: length
+    value_num: 12000
+    operator: lte
+
+endpoints:
+  - path: /translate
+    external_path: /translate
+    method: GET
+    description: >
+      LANGUAGE_TRANSLATION_GENERAL. Translates supplied text into a named language. Example: Translate this sentence into French: 'Where is the nearest train station?'
+    intents: [LANGUAGE_TRANSLATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "Text to translate, or the whole request with the text quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+        optional:
+          - name: target_language
+            type: string
+            intents: ["*"]
+            description: "Language to translate into"
+  - path: /sentiment
+    external_path: /sentiment
+    method: GET
+    description: >
+      SENTIMENT_ANALYSIS_GENERAL. Says whether a text is positive, negative, neutral or mixed. Example: What's the sentiment of this review: 'The product broke after one day, terrible quality.'?
+    intents: [SENTIMENT_ANALYSIS_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The text, or the whole request with the text quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /classify
+    external_path: /classify
+    method: GET
+    description: >
+      TEXT_CLASSIFICATION_GENERAL. Assigns a text to one of the categories given. Example: Classify this support ticket as billing, technical, or account issue: 'I can't log into my account.'
+    intents: [TEXT_CLASSIFICATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The text, or the whole request with the text quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+        optional:
+          - name: categories
+            type: string
+            intents: ["*"]
+            description: "Categories to choose from, comma separated"
+  - path: /summarize
+    external_path: /summarize
+    method: GET
+    description: >
+      TEXT_SUMMARIZATION_GENERAL. Summarizes a supplied document. Example: Summarize this: 'The council voted 7 to 2 on Tuesday to close the Elm Street bridge for repairs. Work starts in March and will take about five months. Buses will be diverted over Mill Road.'
+    intents: [TEXT_SUMMARIZATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The document, or the whole request with the document in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /keywords
+    external_path: /keywords
+    method: GET
+    description: >
+      KEYWORD_EXTRACTION_GENERAL. Extracts keywords and keyphrases that stand in the text. Example: Extract the keywords from this text: 'Solar panels and home batteries let households store cheap daytime power for the evening peak.'
+    intents: [KEYWORD_EXTRACTION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The text, or the whole request with the text in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /entities
+    external_path: /entities
+    method: GET
+    description: >
+      ENTITY_EXTRACTION_GENERAL. Extracts named entities with their character offsets. Example: List the named entities in: 'Ada Okafor joined Siemens in Lagos on 3 March 2024.'
+    intents: [ENTITY_EXTRACTION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The text, or the whole request with the text in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /grammar
+    external_path: /grammar
+    method: GET
+    description: >
+      GRAMMAR_SPELL_CHECK_GENERAL. Finds spelling, grammar and punctuation errors with correction offsets. Example: Check the grammar and spelling: 'She dont have no idea wher the reciept is.'
+    intents: [GRAMMAR_SPELL_CHECK_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The text to check, or the whole request with the text in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /extract
+    external_path: /extract
+    method: GET
+    description: >
+      CONTENT_EXTRACTION_GENERAL. Pulls the named fields out of unstructured content, or the content of a web page. Example: Here's a receipt: 'Blue Finch Cafe, 14 May 2026, latte 4.50, total 4.50', extract the merchant name, date, and total amount.
+    intents: [CONTENT_EXTRACTION_GENERAL]
+    params:
+      query:
+        required:
+          - name: content
+            type: string
+            intents: ["*"]
+            description: "The content, a URL to it, or the whole request with the content quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+        optional:
+          - name: fields
+            type: string
+            intents: ["*"]
+            description: "What to extract, e.g. merchant, date, total"
+  - path: /moderate
+    external_path: /moderate
+    method: GET
+    description: >
+      CONTENT_MODERATION_GENERAL. Flags content that breaks common community guidelines, or explains how moderation works. Example: Does this comment violate community guidelines: 'You're an idiot and should quit.'?
+    intents: [CONTENT_MODERATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The content to moderate, or the whole request with the content quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /answer
+    external_path: /answer
+    method: GET
+    description: >
+      QUESTION_ANSWERING_GENERAL. Answers a question from supplied context, or from encyclopedia passages, with checked quotations. Example: Who wrote the novel Things Fall Apart, and when was it first published?
+    intents: [QUESTION_ANSWERING_GENERAL]
+    params:
+      query:
+        required:
+          - name: question
+            type: string
+            intents: ["*"]
+            description: "The question. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+        optional:
+          - name: context
+            type: string
+            intents: ["*"]
+            description: "Text the answer must come from"
+  - path: /chat
+    external_path: /chat
+    method: GET
+    description: >
+      CHAT_COMPLETION_GENERAL. Answers a general question or message. Example: Why is the sky blue?
+    intents: [CHAT_COMPLETION_GENERAL]
+    params:
+      query:
+        required:
+          - name: message
+            type: string
+            intents: ["*"]
+            description: "The message or question. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /generate
+    external_path: /generate
+    method: GET
+    description: >
+      TEXT_GENERATION_GENERAL. Writes or rewrites text as described. Example: Write a short poem about autumn.
+    intents: [TEXT_GENERATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: prompt
+            type: string
+            intents: ["*"]
+            description: "What to write. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /contract
+    external_path: /contract
+    method: GET
+    description: >
+      CONTRACT_OBLIGATION_AUDIT_GENERAL. Lists the obligations, deadlines and payments a contract text creates. Example: Extract every deliverable, due date and payment milestone from this contract: 'Vendor shall deliver the design report by 1 March 2026. Client shall pay USD 5,000 within 30 days of delivery.'
+    intents: [CONTRACT_OBLIGATION_AUDIT_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The contract text, or the whole request with the contract in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /ticket
+    external_path: /ticket
+    method: GET
+    description: >
+      CUSTOMER_TICKET_RESOLUTION_GENERAL. Judges how well a support conversation was handled. Example: Here is a support thread: 'Customer: I was charged twice. Agent: I have refunded the second charge. Customer: Thanks, I see it.' Was the issue resolved, and did the agent follow refund policy?
+    intents: [CUSTOMER_TICKET_RESOLUTION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The support thread or ticket, or the whole request with it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /evaluate-output
+    external_path: /evaluate-output
+    method: GET
+    description: >
+      LLM_OUTPUT_EVALUATION_GENERAL. Scores a model's output for accuracy, citation support, hallucination and tone. Example: Rate this model answer for accuracy and hallucination: 'Prompt: When did the Berlin Wall fall? Answer: It fell in 1991 after a UN vote.'
+    intents: [LLM_OUTPUT_EVALUATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The output to judge, with its prompt, reference or sources, or the whole request. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /evaluate-task
+    external_path: /evaluate-task
+    method: GET
+    description: >
+      TASK_EXECUTION_QUALITY_GENERAL. Scores an agent's output against its task, rubric or schema. Example: Score this output against the task: 'Task: return three fruit names as a JSON array. Output: ["apple", "pear"]'
+    intents: [TASK_EXECUTION_QUALITY_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "The task, the output and any rubric or schema, or the whole request. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /code
+    external_path: /code
+    method: GET
+    description: >
+      CODE_GENERATION_GENERAL. Writes code to a specification. The code is not run. Example: Write a TypeScript function that returns the nth Fibonacci number without recursion.
+    intents: [CODE_GENERATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: prompt
+            type: string
+            intents: ["*"]
+            description: "What the code must do. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /review
+    external_path: /review
+    method: GET
+    description: >
+      CODE_REVIEW_GENERAL. Reviews supplied code or a diff for design, maintainability and readability. Example: Review this code for maintainability: 'function f(a){var x=0;for(var i=0;i<a.length;i++){x=x+a[i].p*a[i].q};return x}'
+    intents: [CODE_REVIEW_GENERAL]
+    params:
+      query:
+        required:
+          - name: code
+            type: string
+            intents: ["*"]
+            description: "The code or diff, or the whole request with it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /similarity
+    external_path: /similarity
+    method: GET
+    description: >
+      SEMANTIC_SIMILARITY_GENERAL. Scores how close two texts are in meaning, with their word-overlap cosine. Example: How similar are 'The cat sat on the mat.' and 'A cat was sitting on a rug.'?
+    intents: [SEMANTIC_SIMILARITY_GENERAL]
+    params:
+      query:
+        required:
+          - name: text1
+            type: string
+            intents: ["*"]
+            description: "First text, or the whole request with both texts quoted. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+        optional:
+          - name: text2
+            type: string
+            intents: ["*"]
+            description: "Second text"
+  - path: /language
+    external_path: /language
+    method: GET
+    description: >
+      LANGUAGE_GENERATION_GENERAL. Explains language generation, or writes free-form text from a prompt. Example: Explain how transformer-based language generation models decide the next word.
+    intents: [LANGUAGE_GENERATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: prompt
+            type: string
+            intents: ["*"]
+            description: "The question or prompt. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /agent
+    external_path: /agent
+    method: GET
+    description: >
+      AGENT_TASK_GENERAL. Explains how autonomous agents behave; works through requests that need only reasoning. Example: How does an AI agent decide when to call a tool versus answering directly?
+    intents: [AGENT_TASK_GENERAL]
+    params:
+      query:
+        required:
+          - name: task
+            type: string
+            intents: ["*"]
+            description: "The question or task. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /task
+    external_path: /task
+    method: GET
+    description: >
+      TASK_COMPLETION_GENERAL. Completes tasks that need only writing and reasoning; for actions, gives the steps and says none were taken. Example: Book me a flight to New York and then reserve a hotel near the airport for those dates.
+    intents: [TASK_COMPLETION_GENERAL]
+    params:
+      query:
+        required:
+          - name: task
+            type: string
+            intents: ["*"]
+            description: "The task. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+  - path: /converse
+    external_path: /converse
+    method: GET
+    description: >
+      CHATBOT_CONVERSATION_GENERAL. Replies within a conversation, keeping its context and tone. Example: I've been on hold twice today and my order still hasn't moved. I'm really fed up.
+    intents: [CHATBOT_CONVERSATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: message
+            type: string
+            intents: ["*"]
+            description: "The latest message, with any earlier turns. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+        optional:
+          - name: history
+            type: string
+            intents: ["*"]
+            description: "Earlier turns of the conversation"
+
+input_schema:
+  type: object
+  properties:
+    text:
+      type: string
+      description: "Text to translate, or the whole request with the text quoted in it"
+    target_language:
+      type: string
+      description: "Language to translate into"
+    categories:
+      type: string
+      description: "Categories to choose from, comma separated"
+    content:
+      type: string
+      description: "The content, a URL to it, or the whole request with the content quoted in it"
+    fields:
+      type: string
+      description: "What to extract, e.g. merchant, date, total"
+    question:
+      type: string
+      description: "The question"
+    context:
+      type: string
+      description: "Text the answer must come from"
+    message:
+      type: string
+      description: "The message or question"
+    prompt:
+      type: string
+      description: "What to write"
+    code:
+      type: string
+      description: "The code or diff, or the whole request with it"
+    text1:
+      type: string
+      description: "First text, or the whole request with both texts quoted"
+    text2:
+      type: string
+      description: "Second text"
+    task:
+      type: string
+      description: "The question or task"
+    history:
+      type: string
+      description: "Earlier turns of the conversation"
+
+output_schema:
+  type: object
+  required: [answer, brief, confidence, reason]
+  properties:
+    answer:
+      type: string
+      description: The result in words.
+    brief:
+      type: string
+      description: One plain line of at most 80 characters.
+    confidence:
+      type: number
+      description: A fixed heuristic for how far the answer could be checked, not a probability (classification reports the model's own).
+    reason:
+      type: string
+      description: The grounds, or how the answer was checked.
+    translation:
+      type: string
+      description: "The translated text alone"
+    target_language:
+      type: string
+      description: "Language translated into"
+    source_language:
+      type: string
+      description: "Language translated from"
+    sentiment:
+      type: string
+      description: "Positive, Negative, Neutral or Mixed"
+    score:
+      type: number
+      description: "-1 to 1"
+    category:
+      type: string
+      description: "The single best category"
+    categories:
+      type: array
+      description: "The categories offered"
+    summary:
+      type: string
+      description: "The summary"
+    key_points:
+      type: array
+      description: "Main points"
+    keywords:
+      type: array
+      description: "keyword, start, end (first place, character offsets) and count"
+    text:
+      type: string
+      description: "The text the offsets refer to"
+    entities:
+      type: array
+      description: "text, type, start, end (character offsets, end exclusive)"
+    corrected_text:
+      type: string
+      description: "The text with the corrections applied"
+    errors:
+      type: array
+      description: "original, correction, start, end, type, explanation"
+    error_count:
+      type: number
+      description: "How many"
+    fields:
+      type: object
+      description: "Each asked field and its value as written, or null"
+    title:
+      type: string
+      description: "Title"
+    content:
+      type: string
+      description: "The text read"
+    url:
+      type: string
+      description: "The URL read, if one was given"
+    verdict:
+      type: string
+      description: "Safe or Flagged"
+    flagged:
+      type: boolean
+      description: "Whether it violates a category"
+    grounded:
+      type: boolean
+      description: "Whether a checked quotation supports it"
+    quotes:
+      type: array
+      description: "quote, title, url"
+    sources:
+      type: array
+      description: "URLs quoted"
+    reply:
+      type: string
+      description: "The reply"
+    obligations:
+      type: array
+      description: "party, obligation, due, payment, met, past_due_date, quote"
+    resolved:
+      type: string
+      description: "yes, partly or no"
+    policy_followed:
+      type: string
+      description: "yes, no or unclear"
+    satisfaction:
+      type: string
+      description: "high, medium or low"
+    evidence:
+      type: array
+      description: "Lines of the thread"
+    scores:
+      type: object
+      description: "accuracy, relevance, citation_support, hallucination (0-10)"
+    overall:
+      type: number
+      description: "0 to 10"
+    issues:
+      type: array
+      description: "quote and problem"
+    criteria:
+      type: array
+      description: "criterion, met, evidence"
+    code:
+      type: string
+      description: "The code"
+    language:
+      type: string
+      description: "Its language"
+    findings:
+      type: array
+      description: "line, code, severity, issue, suggestion"
+    similarity:
+      type: number
+      description: "Meaning, 0 to 1"
+    word_cosine:
+      type: number
+      description: "Cosine of word counts, 0 to 1"
+    actions_performed:
+      type: boolean
+      description: "Always false: nothing is executed"
+    steps:
+      type: array
+      description: "Steps in order"
+
+semantics:
+  signal_mapping:
+    label_field: answer
+    confidence_field: confidence
+    reason_field: reason
+  supported_intents:
+    - LANGUAGE_TRANSLATION_GENERAL
+    - SENTIMENT_ANALYSIS_GENERAL
+    - TEXT_CLASSIFICATION_GENERAL
+    - TEXT_SUMMARIZATION_GENERAL
+    - KEYWORD_EXTRACTION_GENERAL
+    - ENTITY_EXTRACTION_GENERAL
+    - GRAMMAR_SPELL_CHECK_GENERAL
+    - CONTENT_EXTRACTION_GENERAL
+    - CONTENT_MODERATION_GENERAL
+    - QUESTION_ANSWERING_GENERAL
+    - CHAT_COMPLETION_GENERAL
+    - TEXT_GENERATION_GENERAL
+    - CONTRACT_OBLIGATION_AUDIT_GENERAL
+    - CUSTOMER_TICKET_RESOLUTION_GENERAL
+    - LLM_OUTPUT_EVALUATION_GENERAL
+    - TASK_EXECUTION_QUALITY_GENERAL
+    - CODE_GENERATION_GENERAL
+    - CODE_REVIEW_GENERAL
+    - SEMANTIC_SIMILARITY_GENERAL
+    - LANGUAGE_GENERATION_GENERAL
+    - AGENT_TASK_GENERAL
+    - TASK_COMPLETION_GENERAL
+    - CHATBOT_CONVERSATION_GENERAL
+
+intent_mapping:
+  LANGUAGE_TRANSLATION_GENERAL:
+    endpoint: /translate
+    input:
+      text: { from: text, how: "Text to translate, or the whole request with the text quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+      target_language: { from: target_language, how: "Language to translate into" }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      translation: { path: translation }
+      target_language: { path: target_language }
+      source_language: { path: source_language }
+  SENTIMENT_ANALYSIS_GENERAL:
+    endpoint: /sentiment
+    input:
+      text: { from: text, how: "The text, or the whole request with the text quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      sentiment: { path: sentiment }
+      score: { path: score }
+  TEXT_CLASSIFICATION_GENERAL:
+    endpoint: /classify
+    input:
+      text: { from: text, how: "The text, or the whole request with the text quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+      categories: { from: categories, how: "Categories to choose from, comma separated" }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      category: { path: category }
+      categories: { path: categories }
+  TEXT_SUMMARIZATION_GENERAL:
+    endpoint: /summarize
+    input:
+      text: { from: text, how: "The document, or the whole request with the document in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      summary: { path: summary }
+      key_points: { path: key_points }
+  KEYWORD_EXTRACTION_GENERAL:
+    endpoint: /keywords
+    input:
+      text: { from: text, how: "The text, or the whole request with the text in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      keywords: { path: keywords }
+      text: { path: text }
+  ENTITY_EXTRACTION_GENERAL:
+    endpoint: /entities
+    input:
+      text: { from: text, how: "The text, or the whole request with the text in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      entities: { path: entities }
+      text: { path: text }
+  GRAMMAR_SPELL_CHECK_GENERAL:
+    endpoint: /grammar
+    input:
+      text: { from: text, how: "The text to check, or the whole request with the text in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      corrected_text: { path: corrected_text }
+      errors: { path: errors }
+      error_count: { path: error_count }
+      text: { path: text }
+  CONTENT_EXTRACTION_GENERAL:
+    endpoint: /extract
+    input:
+      content: { from: content, how: "The content, a URL to it, or the whole request with the content quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+      fields: { from: fields, how: "What to extract, e.g. merchant, date, total" }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      fields: { path: fields }
+      title: { path: title }
+      content: { path: content }
+      url: { path: url }
+      entities: { path: entities }
+  CONTENT_MODERATION_GENERAL:
+    endpoint: /moderate
+    input:
+      text: { from: text, how: "The content to moderate, or the whole request with the content quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      verdict: { path: verdict }
+      flagged: { path: flagged }
+      categories: { path: categories }
+  QUESTION_ANSWERING_GENERAL:
+    endpoint: /answer
+    input:
+      question: { from: question, how: "The question. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+      context: { from: context, how: "Text the answer must come from" }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      grounded: { path: grounded }
+      quotes: { path: quotes }
+      sources: { path: sources }
+  CHAT_COMPLETION_GENERAL:
+    endpoint: /chat
+    input:
+      message: { from: message, how: "The message or question. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      reply: { path: reply }
+      verdict: { path: verdict }
+  TEXT_GENERATION_GENERAL:
+    endpoint: /generate
+    input:
+      prompt: { from: prompt, how: "What to write. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      text: { path: text }
+      title: { path: title }
+  CONTRACT_OBLIGATION_AUDIT_GENERAL:
+    endpoint: /contract
+    input:
+      text: { from: text, how: "The contract text, or the whole request with the contract in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      obligations: { path: obligations }
+  CUSTOMER_TICKET_RESOLUTION_GENERAL:
+    endpoint: /ticket
+    input:
+      text: { from: text, how: "The support thread or ticket, or the whole request with it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      resolved: { path: resolved }
+      policy_followed: { path: policy_followed }
+      satisfaction: { path: satisfaction }
+      evidence: { path: evidence }
+  LLM_OUTPUT_EVALUATION_GENERAL:
+    endpoint: /evaluate-output
+    input:
+      text: { from: text, how: "The output to judge, with its prompt, reference or sources, or the whole request. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      scores: { path: scores }
+      overall: { path: overall }
+      issues: { path: issues }
+  TASK_EXECUTION_QUALITY_GENERAL:
+    endpoint: /evaluate-task
+    input:
+      text: { from: text, how: "The task, the output and any rubric or schema, or the whole request. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      score: { path: score }
+      criteria: { path: criteria }
+  CODE_GENERATION_GENERAL:
+    endpoint: /code
+    input:
+      prompt: { from: prompt, how: "What the code must do. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      code: { path: code }
+      language: { path: language }
+  CODE_REVIEW_GENERAL:
+    endpoint: /review
+    input:
+      code: { from: code, how: "The code or diff, or the whole request with it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      findings: { path: findings }
+  SEMANTIC_SIMILARITY_GENERAL:
+    endpoint: /similarity
+    input:
+      text1: { from: text1, how: "First text, or the whole request with both texts quoted. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+      text2: { from: text2, how: "Second text" }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      similarity: { path: similarity }
+      word_cosine: { path: word_cosine }
+  LANGUAGE_GENERATION_GENERAL:
+    endpoint: /language
+    input:
+      prompt: { from: prompt, how: "The question or prompt. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      text: { path: text }
+  AGENT_TASK_GENERAL:
+    endpoint: /agent
+    input:
+      task: { from: task, how: "The question or task. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      actions_performed: { path: actions_performed }
+  TASK_COMPLETION_GENERAL:
+    endpoint: /task
+    input:
+      task: { from: task, how: "The task. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      steps: { path: steps }
+      actions_performed: { path: actions_performed }
+  CHATBOT_CONVERSATION_GENERAL:
+    endpoint: /converse
+    input:
+      message: { from: message, how: "The latest message, with any earlier turns. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+      history: { from: history, how: "Earlier turns of the conversation" }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      reply: { path: reply }
