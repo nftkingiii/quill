@@ -26,7 +26,8 @@ npm run questions -- http://localhost:8080 [INTENT]
 
 `GEMINI_MODELS` (comma separated) overrides `gemini-3.5-flash-lite,gemini-3.1-flash-lite`; `GEMINI_PER_MINUTE` (default 10, at most 11) caps this
 process's calls a minute on each model. A question that finds the minute used up tries the other models, then queues for
-the next free slot for up to 20 seconds, then gets a 503. Any other failure is tried once more. Answers are kept for an
+the next free slot for up to 20 seconds, then gets a 503. An overloaded or unreachable model (5xx or network error) rests
+for 2 seconds while the question tries again after 1, 2, 4 and 5 seconds, 6 calls at most. Answers are kept for an
 hour. There is no daily counter: when Google says a day's limit is reached, that model rests for an hour. `miners/quill-start.yaml` declares translation alone, for a first registration.
 
 ## Data

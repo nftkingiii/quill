@@ -43,6 +43,8 @@ export interface ModelDeps {
 /** The longest a question is held for a free slot, all its waits together. */
 export const MAX_QUEUE_MS = 20_000;
 const CACHE_MS = 3_600_000;
+/** The waits after the first, second, ... outage a question meets. */
+const BACKOFF_MS = [1_000, 2_000, 4_000, 5_000, 5_000];
 const USED_UP = "the free model allowance for this minute is used up";
 
 export function createModel(deps: ModelDeps): Model {
@@ -81,18 +83,32 @@ export function createModel(deps: ModelDeps): Model {
   }
 
   /**
-   * Gets one reply. A used-up minute is not a failure: the question tries the other models, then waits for a slot, for
-   * at most MAX_QUEUE_MS altogether. Any other failure is tried once more and no further, which spares the daily limit.
+   * Gets one reply in at most six calls and MAX_QUEUE_MS of waiting. A used-up minute is not a failure: the question tries
+   * the other models, then waits for a slot. A model that is overloaded or unreachable rests briefly and the question
+   * tries again, a little later each time. A missing model is tried once more; other 4xx errors are not tried again.
    */
   async function call(body: string, deadline: number): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
     let failure = USED_UP;
     let last = "";
     let waited = 0;
-    let failed = 0;
-    for (let tries = 0; ; ) {
+    let missing = 0;
+    let outages = 0;
+    let tries = 0;
+    const refuse = (why: string, wait?: number): never => {
+      // No query text: only why, and how far off the next slot is.
+      log(`gemini refused after ${tries} calls: ${why}${wait === undefined ? "" : `, next slot in ${Math.ceil(wait / 1000)}s`}`);
+      throw new Unavailable(why, wait === undefined ? 30 : Math.max(1, Math.ceil(wait / 1000)));
+    };
+    const backOff = async () => {
+      const ms = BACKOFF_MS[outages++]!;
+      if (tries >= 6 || waited + ms > MAX_QUEUE_MS || clock() + ms > deadline - 4_000) refuse(failure);
+      await pause(ms);
+      waited += ms;
+    };
+    for (;;) {
       // A slot is no use unless it leaves the model a few seconds before the caller gives up.
       const slot = book(Math.min(MAX_QUEUE_MS - waited, deadline - clock() - 4_000), last);
-      if (!("model" in slot)) throw new Unavailable(failure, Math.max(1, Math.ceil(slot.wait / 1000)));
+      if (!("model" in slot)) return refuse(failure, slot.wait);
       const { model, at } = slot;
       const hold = at - clock();
       if (hold > 0) {
@@ -107,7 +123,7 @@ export function createModel(deps: ModelDeps): Model {
         }
       }
       const left = Math.min(timeoutMs, deadline - clock());
-      if (left < 1_000) throw new Unavailable(failure);
+      if (left < 1_000) refuse(failure);
       last = model;
       tries++;
       let res: Response;
@@ -126,7 +142,7 @@ export function createModel(deps: ModelDeps): Model {
         failure = `${model} ${(e as Error).name === "TimeoutError" ? "timed out" : "did not answer"}`;
         log(`gemini ${failure}`);
         resting.set(model, clock() + (deps.retryWaitMs ?? 2_000));
-        if (++failed > 1) throw new Unavailable(failure);
+        await backOff();
         continue;
       }
       failure = `${model} HTTP ${res.status}`;
@@ -135,12 +151,17 @@ export function createModel(deps: ModelDeps): Model {
         const said = await res.text().catch(() => "");
         const seconds = Number(res.headers.get("retry-after")) || Number(said.match(/"retryDelay":\s*"(\d+)/)?.[1]) || 15;
         resting.set(model, clock() + (/per ?day/i.test(said) ? 3_600_000 : seconds * 1000));
-        if (tries >= 6) throw new Unavailable(failure);
+        if (tries >= 6) refuse(failure);
         continue;
       }
       if (res.status !== 404 && res.status < 500) throw new Unavailable(failure); // a refused key or request is refused by every model
-      resting.set(model, clock() + (res.status === 404 ? 600_000 : (deps.retryWaitMs ?? 2_000)));
-      if (++failed > 1) throw new Unavailable(failure);
+      if (res.status === 404) {
+        resting.set(model, clock() + 600_000);
+        if (++missing > 1 || tries >= 6) refuse(failure);
+      } else {
+        resting.set(model, clock() + (deps.retryWaitMs ?? 2_000));
+        await backOff();
+      }
     }
   }
 

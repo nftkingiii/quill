@@ -100,7 +100,7 @@ function timed(answer: Parameters<typeof fake>[0] = () => ({ ok: 1 }), more: Par
   const time = stubbed();
   const from = time.now();
   const at: number[] = [];
-  const client = fake((s, n) => (at.push(time.now() - from), answer(s, n)), { now: time.now, sleep: time.sleep, ...more });
+  const client = fake((s, n) => (at.push(time.now() - from), answer(s, n)), { now: time.now, sleep: time.sleep, retryWaitMs: 2_000, ...more });
   const put = (input: unknown) =>
     client.model({ system: "s", input, schema: {}, accept: (r) => r, deadline: time.now() + 40_000 })
       .then(() => "ok", (e: Unavailable) => e.message);
@@ -152,13 +152,49 @@ test("a short limit from Google is waited out, but never past 20 seconds in all"
   assert.deepEqual(long.at, [0, 0, 12_000, 12_000]);
 });
 
-test("any other failure is tried once more and no further", async () => {
-  for (const status of [500, 503, 404]) {
+const busy = () => new Response("", { status: 503 });
+
+test("both models overloaded three times, then answering, still answers the question", async () => {
+  const { put, time, from, at, sent } = timed((_, n) => (n <= 3 ? busy() : { ok: n }));
+  const out = put("a");
+  await time.to(from + 30_000);
+  assert.equal(await out, "ok");
+  assert.deepEqual(at, [0, 1_000, 3_000, 7_000]);
+  assert.deepEqual(sent.map((s) => s.url.includes("3.5")), [true, false, true, false]);
+});
+
+test("an outage is retried on 5xx and network errors until the sixth call, then refused", async () => {
+  const sixth = timed((_, n) => (n <= 5 ? busy() : { ok: n }));
+  const one = sixth.put("a");
+  await sixth.time.to(sixth.from + 30_000);
+  assert.equal(await one, "ok");
+  assert.deepEqual(sixth.at, [0, 1_000, 3_000, 7_000, 12_000, 17_000]);
+  const never = timed(() => {
+    throw new TypeError("fetch failed");
+  });
+  const two = never.put("a");
+  await never.time.to(never.from + 30_000);
+  assert.match(await two, /did not answer/);
+  assert.equal(never.sent.length, 6);
+});
+
+test("a question that meets both models resting briefly waits instead of being refused", async () => {
+  const { put, time, from, at } = timed((_, n) => (n <= 2 ? busy() : { ok: n }));
+  const first = put("a");
+  await time.to(from + 1_000);
+  const second = put("b");
+  await time.to(from + 30_000);
+  assert.deepEqual(await Promise.all([first, second]), ["ok", "ok"]);
+  assert.equal(at[2], 2_000);
+});
+
+test("a missing model is tried once more, and a refused request not at all", async () => {
+  for (const [status, calls] of [[404, 2], [400, 1]] as const) {
     const { put, time, from, sent } = timed(() => new Response("", { status }));
     const out = put("a");
     await time.to(from + 30_000);
     assert.match(await out, new RegExp(`HTTP ${status}`));
-    assert.equal(sent.length, 2);
+    assert.equal(sent.length, calls);
   }
 });
 
