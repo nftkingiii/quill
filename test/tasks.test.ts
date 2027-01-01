@@ -275,3 +275,10 @@ test("a request's own rule is sent with the text, and counts are given when aske
   assert.match(sent[0]!.input.request, /^List every two-word phrase/);
   assert.equal(body.answer, "Keyphrases: charging depots (2), Night buses (2).");
 });
+
+test("the agent route is told to do what was asked, and still claims no action", async () => {
+  const { body, sent } = await call("/agent", { task: "Order these by deadline: tax (June), rent (May)." }, { response: "Rent, then tax." });
+  assert.match(sent[0]!.system, /the user's own question or task/);
+  assert.equal(body.answer, "Rent, then tax.");
+  assert.equal(body.actions_performed, false);
+});
