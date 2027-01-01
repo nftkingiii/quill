@@ -1,7 +1,7 @@
 /** From a query string to an answer: read the parameters, separate the request from the supplied text, ask the model
  * once, and let the task check the reply. */
 import { Unavailable, type Model } from "./gemini.ts";
-import { RULES, TASKS, type Context, type Result, type Task } from "./tasks.ts";
+import { RULES, TASKS, WORKING, type Context, type Result, type Task } from "./tasks.ts";
 import { split } from "./text.ts";
 import { readPage, searchEncyclopedia, type ReadPage, type Search } from "./web.ts";
 
@@ -84,7 +84,7 @@ export async function run(task: Task, query: URLSearchParams, deps: Deps): Promi
   }
 
   return deps.model<Result>({
-    system: `${RULES}\n\nTask: ${task.system}`,
+    system: `${RULES}\n\nTask: ${task.system}${"working" in (task.schema.properties as object) ? WORKING : ""}`,
     input,
     schema: task.schema,
     accept: (reply) => task.build(reply ?? {}, ctx),

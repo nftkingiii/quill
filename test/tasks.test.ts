@@ -282,3 +282,24 @@ test("the agent route is told to do what was asked, and still claims no action",
   assert.equal(body.answer, "Rent, then tax.");
   assert.equal(body.actions_performed, false);
 });
+
+test("routes that calculate, score or decide work it out before they answer, and do not show the working", async () => {
+  const deciding = ["/sentiment", "/classify", "/moderate", "/answer", "/chat", "/contract", "/ticket", "/evaluate-output", "/evaluate-task", "/similarity", "/agent", "/task"];
+  for (const t of TASKS) {
+    const schema = t.schema as { propertyOrdering: string[]; required: string[] };
+    assert.equal(schema.propertyOrdering[0] === "working", deciding.includes(t.path), t.path);
+    assert.deepEqual(schema.propertyOrdering, schema.required, t.path);
+  }
+  const { body, sent } = await call("/agent", { task: "Which is cheapest: 365, 335 or 310?" }, { working: "310 is lowest. SECRET", response: "310." });
+  assert.equal(body.answer, "310.");
+  assert.ok(!JSON.stringify(body).includes("SECRET"));
+  assert.match(sent[0]!.system, /Fill working first/);
+  assert.doesNotMatch(sent[0]!.system, /chatbot/);
+});
+
+test("the contract route is told that conditional duties count", async () => {
+  const text = "The client pays 500 USD within 30 days. Late payment bears 2% monthly interest.";
+  const { body, sent } = await call("/contract", { text }, { working: "", note: "", obligations: [{ party: "client", obligation: "Pay 2% monthly interest if payment is late", due: null, payment: "2%", quote: "Late payment bears 2% monthly interest", met: "unknown" }] });
+  assert.match(sent[0]!.system, /late-payment interest, penalties/);
+  assert.equal(body.obligations[0].payment, "2%");
+});
