@@ -12,6 +12,6 @@
     "yaml": "tsx scripts/make-yaml.ts",
     "questions": "tsx scripts/questions.ts"
   },
-  "dependencies": { "tsx": "4.19.0" },
+  "dependencies": { "tsx": "4.23.18" },
   "devDependencies": { "@types/node": "22.7.0", "typescript": "5.6.2" }
 }
