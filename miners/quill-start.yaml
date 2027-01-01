@@ -1,0 +1,113 @@
+version: "1"
+kind: miner
+id: 7310433
+slug: quill
+protocol: generic
+name: Quill Text Desk
+description: >
+  Translates supplied text into a named language. Google Gemini writes the answers, and when no model can answer you get a 503, never a stand-in answer.
+base_url: https://quill.up.railway.app
+
+rate_limit_per_sec: 3
+cache_ttl_sec: 0
+circuit_threshold: 5
+circuit_cooldown_seconds: 30
+
+docs:
+  website: https://quill.up.railway.app/
+
+limitations:
+  - code: MODEL_READER
+    message: >
+      What you send goes to Google's Gemini API, which writes
+      the answers. On Google's unpaid tier it may be used to improve its products and be read by human reviewers, so do
+      not send personal or confidential information.
+  - code: SHARED_FREE_LIMIT
+    message: the free model allowance is small and shared; when it is used up the answer is HTTP 503 with a Retry-After.
+  - code: MODEL_JUDGEMENT
+    message: a model can mistranslate, and a translation cannot be checked by code.
+  - code: MAX_PARAM_LENGTH
+    message: each parameter is read up to 12000 characters; longer ones are refused
+    param: text
+    property: length
+    value_num: 12000
+    operator: lte
+
+endpoints:
+  - path: /translate
+    external_path: /translate
+    method: GET
+    description: >
+      LANGUAGE_TRANSLATION_GENERAL. Translates supplied text into a named language. Example: Translate this sentence into French: 'Where is the nearest train station?'
+    intents: [LANGUAGE_TRANSLATION_GENERAL]
+    params:
+      query:
+        required:
+          - name: text
+            type: string
+            intents: ["*"]
+            description: "Text to translate, or the whole request with the text quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it."
+        optional:
+          - name: target_language
+            type: string
+            intents: ["*"]
+            description: "Language to translate into"
+
+input_schema:
+  type: object
+  properties:
+    text:
+      type: string
+      description: "Text to translate, or the whole request with the text quoted in it"
+    target_language:
+      type: string
+      description: "Language to translate into"
+
+output_schema:
+  type: object
+  required: [answer, brief, confidence, reason]
+  properties:
+    answer:
+      type: string
+      description: The result in words.
+    brief:
+      type: string
+      description: One plain line of at most 80 characters.
+    confidence:
+      type: number
+      description: A fixed heuristic for how far the answer could be checked, not a probability (classification reports the model's own).
+    reason:
+      type: string
+      description: The grounds, or how the answer was checked.
+    translation:
+      type: string
+      description: "The translated text alone"
+    target_language:
+      type: string
+      description: "Language translated into"
+    source_language:
+      type: string
+      description: "Language translated from"
+
+semantics:
+  signal_mapping:
+    label_field: answer
+    confidence_field: confidence
+    reason_field: reason
+  supported_intents:
+    - LANGUAGE_TRANSLATION_GENERAL
+
+intent_mapping:
+  LANGUAGE_TRANSLATION_GENERAL:
+    endpoint: /translate
+    input:
+      text: { from: text, how: "Text to translate, or the whole request with the text quoted in it. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it." }
+      target_language: { from: target_language, how: "Language to translate into" }
+    output:
+      answer: { path: answer }
+      brief: { path: brief }
+      confidence: { path: confidence }
+      reason: { path: reason }
+      translation: { path: translation }
+      target_language: { path: target_language }
+      source_language: { path: source_language }

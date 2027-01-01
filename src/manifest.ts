@@ -32,14 +32,16 @@ export const EXAMPLES: Record<string, string> = {
 const q = (s: string) => JSON.stringify(s);
 const TYPES: Record<string, string> = { string: "string", number: "number", boolean: "boolean", array: "array", object: "object" };
 
-export function yaml(): string {
+export function yaml(only?: string): string {
+  const tasks = only ? TASKS.filter((t) => t.intent === only) : TASKS;
+  const one = only ? tasks[0]! : undefined;
   const how = (task: (typeof TASKS)[number], i: number) =>
     i ? task.params[i]!.description : `${task.params[0]!.description}. Pass the whole request verbatim, including any text it quotes; never shorten or summarise it.`;
   const properties = new Map<string, { type: string; description: string }>();
-  for (const t of TASKS)
+  for (const t of tasks)
     for (const [name, f] of Object.entries(t.fields)) if (!properties.has(name)) properties.set(name, f);
   const inputs = new Map<string, string>();
-  for (const t of TASKS) for (const p of t.params) if (!inputs.has(p.name)) inputs.set(p.name, p.description);
+  for (const t of tasks) for (const p of t.params) if (!inputs.has(p.name)) inputs.set(p.name, p.description);
 
   return `version: "1"
 kind: miner
@@ -48,14 +50,14 @@ slug: quill
 protocol: generic
 name: Quill Text Desk
 description: >
-  Text work on whatever you send: translation, sentiment, classification, summaries, keywords, entities with character
+  ${one ? `${one.about} Google Gemini writes the answers, and when no model can answer you get a 503, never a stand-in answer.` : `Text work on whatever you send: translation, sentiment, classification, summaries, keywords, entities with character
   offsets, grammar with correction offsets, field extraction, moderation, question answering and writing, and more.
   Google Gemini writes the answers. Code then checks them against your text: offsets, corrections and quotations are
   found by code, an extracted field that is not in the text is null, and when no model can answer you get a 503, never
-  a stand-in answer.
+  a stand-in answer.`}
 base_url: https://quill.up.railway.app
 
-rate_limit_per_sec: 1
+rate_limit_per_sec: 3
 cache_ttl_sec: 0
 circuit_threshold: 5
 circuit_cooldown_seconds: 30
@@ -66,23 +68,23 @@ docs:
 limitations:
   - code: MODEL_READER
     message: >
-      What you send (and, for open questions, the encyclopedia passages read) goes to Google's Gemini API, which writes
+      What you send${one ? "" : " (and, for open questions, the encyclopedia passages read)"} goes to Google's Gemini API, which writes
       the answers. On Google's unpaid tier it may be used to improve its products and be read by human reviewers, so do
-      not send personal or confidential information. An open question without context is also sent to Wikipedia search,
-      and a URL given to /extract is fetched.
+      not send personal or confidential information.${one ? "" : ` An open question without context is also sent to Wikipedia search,
+      and a URL given to /extract is fetched.`}
   - code: SHARED_FREE_LIMIT
     message: the free model allowance is small and shared; when it is used up the answer is HTTP 503 with a Retry-After.
   - code: MODEL_JUDGEMENT
-    message: a model can misjudge or mistranslate; code checks only what can be checked against the text. Code is not compiled or run, and no action is ever carried out.
+    message: ${one ? "a model can mistranslate, and a translation cannot be checked by code." : "a model can misjudge or mistranslate; code checks only what can be checked against the text. Code is not compiled or run, and no action is ever carried out."}
   - code: MAX_PARAM_LENGTH
     message: each parameter is read up to ${MAX_LENGTH} characters; longer ones are refused
-    param: text
+    param: ${one ? one.params[0]!.name : "text"}
     property: length
     value_num: ${MAX_LENGTH}
     operator: lte
 
 endpoints:
-${TASKS.map(
+${tasks.map(
   (t) => `  - path: ${t.path}
     external_path: ${t.path}
     method: GET
@@ -127,10 +129,10 @@ semantics:
     confidence_field: confidence
     reason_field: reason
   supported_intents:
-${TASKS.map((t) => `    - ${t.intent}`).join("\n")}
+${tasks.map((t) => `    - ${t.intent}`).join("\n")}
 
 intent_mapping:
-${TASKS.map(
+${tasks.map(
   (t) => `  ${t.intent}:
     endpoint: ${t.path}
     input:

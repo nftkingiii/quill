@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { handle } from "../src/app.ts";
 import { EXAMPLES, yaml } from "../src/manifest.ts";
-import { TASKS } from "../src/tasks.ts";
+import { claimsAction, TASKS } from "../src/tasks.ts";
 import { readable } from "../src/web.ts";
 import { fake } from "./fake.ts";
 
@@ -39,9 +39,9 @@ const REPLIES: Record<string, unknown> = {
   "/generate": { text: "Leaves let go.", title: "Autumn" },
   "/contract": { note: "Two.", obligations: [{ party: "Vendor", obligation: "Deliver the design report", due: "1 March 2026", payment: null, quote: "Vendor shall deliver the design report by 1 March 2026.", met: "unknown" }, { party: "Client", obligation: "Pay", due: null, payment: "USD 5,000", quote: "Client shall pay USD 5,000 within 30 days of delivery.", met: "unknown" }] },
   "/ticket": { resolved: "yes", policy_followed: "unclear", satisfaction: "high", summary: "The charge was refunded.", quotes: ["Thanks, I see it."] },
-  "/evaluate-output": { accuracy: 1, relevance: 9, citation_support: 0, hallucination: 9, issues: [{ quote: "1991", problem: "It fell in 1989." }], summary: "Wrong year." },
+  "/evaluate-output": { accuracy: 1, relevance: 9, instructions: null, citation_support: 0, hallucination: 9, issues: [{ quote: "1991", problem: "It fell in 1989." }], summary: "Wrong year." },
   "/evaluate-task": { criteria: [{ criterion: "three names", met: "no", evidence: "" }, { criterion: "JSON array", met: "yes", evidence: '["apple", "pear"]' }], summary: "Two of three." },
-  "/code": { language: "typescript", code: "const fib = (n: number) => n;", explanation: "A loop." },
+  "/code": { language: "typescript", code_lines: ["function fib(n: number): number {", "  return n;", "}"], explanation: "A loop." },
   "/review": { summary: "Terse names hurt it.", findings: [{ line: "function f(a){var x=0;for(var i=0;i<a.length;i++){x=x+a[i].p*a[i].q};return x}", severity: "medium", issue: "Names", suggestion: "Rename" }] },
   "/similarity": { similarity: 0.8, explanation: "Same scene." },
   "/language": { text: "It scores every token and samples one." },
@@ -123,7 +123,7 @@ test("bad input is a 400 and a spent allowance a 503", async () => {
   assert.equal((await call("/sentiment", {}, {})).out.status, 400);
   assert.equal((await call("/sentiment", { text: "a".repeat(12_001) }, {})).out.status, 400);
   assert.equal((await call("/similarity", { text1: "only one" }, {})).out.status, 400);
-  const limited = fake(() => new Response("", { status: 429 }));
+  const limited = fake(() => new Response("Quota exceeded per day", { status: 429 }));
   const out = await handle("/chat", new URLSearchParams({ message: "hi" }), { model: limited.model });
   assert.equal(out!.status, 503);
   assert.ok(out!.retryAfter! > 0);
@@ -205,4 +205,60 @@ test("every endpoint in the YAML names a required input", () => {
   assert.equal(endpoints.length, TASKS.length);
   for (const e of endpoints) assert.match(e, /\n        required:\n          - name: [a-z]\w*\n/, e.split("\n")[0]);
   assert.doesNotMatch(manifest, /required:[ \t]*(\[\s*\])?\n(?![ \t]+- )/);
+});
+
+test("a reply that claims to act has the claim taken out", async () => {
+  for (const claim of ["Got it, I've got you down for the evening slot.", "Let me look into this right away to see what's going on.", "I\u2019ll check your order now.", "Your refund has been processed.", "We will send it today.", "I am checking that for you.", "You're all set.", "I'll be happy to look into it.", "I am contacting them now."]) {
+    assert.ok(claimsAction(claim), claim);
+    const { body } = await call("/converse", { message: "help" }, { reply: `I'm sorry about that. ${claim}` });
+    assert.equal(body.reply, "I'm sorry about that. I can't book, check, send or change anything from this chat, so please do that with the service directly.", claim);
+  }
+  for (const fine of ["I can't check your order from here.", "I can see why that is frustrating.", "Let me know your order number.", "I can help you draft a message.", "I can address that worry.", "I'm sorry, that sounds hard.", "You can check the status on the website.", "Have you already sent them a message?"]) assert.ok(!claimsAction(fine), fine);
+});
+
+test("like cases get like task scores", async () => {
+  const task = (what: string, met: string) => ({ summary: "Two of three.", criteria: [{ criterion: what, met, asked: 3, delivered: 2, evidence: "" }, { criterion: "format", met: "yes", asked: 0, delivered: 0, evidence: "" }] });
+  assert.equal((await call("/evaluate-task", { text: "fruits" }, task("three fruit names", "no"))).body.score, 75);
+  assert.equal((await call("/evaluate-task", { text: "risks" }, task("three risks", "partly"))).body.score, 75);
+  const wrong = { summary: "Wrong.", criteria: [{ criterion: "the sum", met: "no", asked: 1, delivered: 1, evidence: "" }] };
+  assert.equal((await call("/evaluate-task", { text: "2+2" }, wrong)).body.score, 0);
+});
+
+test("a criterion that does not apply is left out of the average", async () => {
+  const reply = { relevance: 6, accuracy: null, instructions: 1, citation_support: 0, hallucination: null, issues: [], summary: "Rude." };
+  const { body } = await call("/evaluate-output", { text: "Prompt: Reply politely. Answer: That is your own fault." }, reply);
+  assert.deepEqual(body.scores, { relevance: 6, instructions: 1 });
+  assert.equal(body.overall, 3.5);
+  const sourced = await call("/evaluate-output", { text: "Source: 40 patients. Answer: 4,000 patients." }, reply);
+  assert.equal(sourced.body.scores.citation_support, 0);
+});
+
+test("generated code keeps its lines", async () => {
+  const { body } = await ex("/code", REPLIES["/code"]);
+  assert.equal(body.code, "function fib(n: number): number {\n  return n;\n}");
+});
+
+test("a page with no heading element answers a heading with its title", async () => {
+  // https://example.com/ as served on 1 January 2027: a title and no <h1>.
+  const html = '<!doctype html><html lang=en><head><meta charset=utf-8><title>Example Domain</title><style>body{}</style></head><body><p>This domain is for use in documentation examples without needing permission.</p><script src=/s.js></script></body></html>';
+  const page = { url: "https://example.com/", ...readable(html) };
+  for (const value of [null, "This domain is for use"]) {
+    const out = await handle("/extract", new URLSearchParams({ content: "https://example.com/", fields: "heading" }), { ...deps({ title: "", values: [{ name: "heading", value }] }), readPage: async () => page });
+    assert.equal((out!.body as any).fields.heading, value ?? "Example Domain");
+  }
+});
+
+test("the starter YAML declares translation alone, with nothing blank", () => {
+  const start = readFileSync(new URL("../miners/quill-start.yaml", import.meta.url), "utf8");
+  assert.equal(start, yaml("LANGUAGE_TRANSLATION_GENERAL"));
+  for (const line of ["id: 7310433", "slug: quill", "base_url: https://quill.up.railway.app"]) {
+    assert.ok(start.includes(`\n${line}\n`) && yaml().includes(`\n${line}\n`), line);
+  }
+  assert.deepEqual(start.match(/[A-Z_]+_GENERAL/g)!.filter((v, i, a) => a.indexOf(v) === i), ["LANGUAGE_TRANSLATION_GENERAL"]);
+  const lines = start.split("\n").filter((l) => l.trim());
+  lines.forEach((l, i) => {
+    assert.doesNotMatch(l, /(""|\[\s*\]|\{\s*\}|\bnull)\s*$/, l);
+    // A key, or a folded block, with nothing under it is a blank value.
+    if (/(:|: >)$/.test(l)) assert.ok(/^ */.exec(lines[i + 1] ?? "")![0].length > /^ *(- )?/.exec(l)![0].length - 1, l);
+  });
 });

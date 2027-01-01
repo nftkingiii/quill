@@ -46,9 +46,9 @@ test("an outage falls back, a refused key does not", async () => {
 test("the minute's allowance is not exceeded", async () => {
   const { model, sent } = fake(() => ({ ok: 1 }), { perMinute: 2 });
   await ask(model, 1);
-  await ask(model, 2);
-  await assert.rejects(ask(model, 3), /allowance/);
-  assert.equal(sent.length, 2);
+  for (const n of [2, 3, 4]) await ask(model, n);
+  await assert.rejects(ask(model, 5), /allowance/);
+  assert.deepEqual(sent.map((s) => s.url.includes("3.5")), [true, true, false, false]);
 });
 
 test("a cut-off, unreadable or rejected reply is an error and is not cached", async () => {
@@ -64,4 +64,20 @@ test("without a key nothing is asked", async () => {
   const { model, sent } = fake(() => ({}), { apiKey: undefined });
   await assert.rejects(ask(model), /no model key/);
   assert.equal(sent.length, 0);
+});
+
+test("fifteen questions at once are all answered, across the two models", async () => {
+  const { model, sent } = fake(() => ({ ok: 1 }));
+  await Promise.all(Array.from({ length: 15 }, (_, n) => ask(model, n)));
+  assert.equal(sent.length, 15);
+  assert.equal(sent.filter((s) => s.url.includes("3.5")).length, 10);
+});
+
+test("a caller waits for a model that is briefly down or limited", async () => {
+  const down = fake((s, n) => (n <= 3 ? new Response("", { status: 503 }) : { ok: n }), { retryWaitMs: 20 });
+  assert.deepEqual(await ask(down.model), { ok: 4 });
+  const limited = fake((s, n) => (n <= 2 ? new Response('{"retryDelay": "1s"}', { status: 429 }) : { ok: n }));
+  const from = Date.now();
+  assert.deepEqual(await ask(limited.model), { ok: 3 });
+  assert.ok(Date.now() - from >= 900);
 });

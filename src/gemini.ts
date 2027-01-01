@@ -43,41 +43,40 @@ export function createModel(deps: ModelDeps): Model {
   const fetcher = deps.fetch ?? fetch;
   const log = deps.log ?? ((line: string) => console.log(line));
   const models = deps.models?.length ? deps.models : DEFAULT_MODELS;
-  // The project-wide limit is shared, so one process never starts more than 11 a minute.
+  // Google counts its free limit per model, and other services share it, so this process starts at most 11 a minute on each.
   const perMinute = Math.min(11, Math.max(1, deps.perMinute ?? 10));
   const timeoutMs = deps.timeoutMs ?? 20_000;
   const cache = new Map<string, unknown>();
   const asking = new Map<string, Promise<unknown>>();
   const resting = new Map<string, number>();
-  let started: number[] = [];
+  const started = new Map<string, number[]>();
 
-  async function slot(deadline: number): Promise<void> {
-    for (;;) {
-      const now = Date.now();
-      started = started.filter((t) => now - t < 60_000);
-      if (started.length < perMinute) {
-        started.push(now);
-        return;
-      }
-      const free = started[0]! + 60_000 - now;
-      if (now + free > deadline - 4_000) throw new Unavailable("the free model allowance for this minute is used up", Math.ceil(free / 1000));
-      await pause(Math.min(free, 1_000));
-    }
-  }
-
-  /** Two calls at most: the first model, then the next on a limit, outage or timeout (or the same after a wait). */
+  /**
+   * Asks until one model answers or the deadline is near: each question goes to the first model that has room in its
+   * minute and is not resting, and waits for one when none has. A limit or an outage rests that model and moves on.
+   */
   async function call(body: string, deadline: number): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
-    const open = models.filter((m) => (resting.get(m) ?? 0) <= Date.now());
-    if (!open.length) {
-      const soonest = Math.min(...models.map((m) => resting.get(m)!));
-      throw new Unavailable("every model has reached its limit", Math.max(1, Math.ceil((soonest - Date.now()) / 1000)));
-    }
-    let failure = "no model answered";
-    for (const [i, model] of [open[0]!, open[1] ?? open[0]!].entries()) {
-      if (i === 1 && model === open[0]) await pause(deps.retryWaitMs ?? 2_000);
-      await slot(deadline);
-      const left = Math.min(timeoutMs, deadline - Date.now());
-      if (left < 1_000) break;
+    let failure = "the free model allowance for this minute is used up";
+    let last = "";
+    for (let tries = 0; ; ) {
+      const now = Date.now();
+      const next = models
+        .map((model) => {
+          const window = (started.get(model) ?? []).filter((t) => now - t < 60_000);
+          started.set(model, window);
+          return { model, at: Math.max(now, resting.get(model) ?? 0, window.length >= perMinute ? window[0]! + 60_000 : 0) };
+        })
+        .sort((a, b) => a.at - b.at || Number(a.model === last) - Number(b.model === last))[0]!;
+      const left = Math.min(timeoutMs, deadline - now);
+      if (tries >= 6 || next.at > deadline - 4_000 || left < 1_000) throw new Unavailable(failure, Math.max(1, Math.ceil((next.at - now) / 1000)));
+      if (next.at > now) {
+        await pause(Math.min(next.at - now, 500));
+        continue;
+      }
+      const { model } = next;
+      started.get(model)!.push(now);
+      last = model;
+      tries++;
       let res: Response;
       try {
         res = await fetcher(`${BASE}/${encodeURIComponent(model)}:generateContent`, {
@@ -93,17 +92,19 @@ export function createModel(deps: ModelDeps): Model {
       } catch (e) {
         failure = `${model} ${(e as Error).name === "TimeoutError" ? "timed out" : "did not answer"}`;
         log(`gemini ${failure}`);
+        resting.set(model, Date.now() + (deps.retryWaitMs ?? 2_000));
         continue;
       }
       failure = `${model} HTTP ${res.status}`;
       log(`gemini ${failure}`);
       if (res.status === 429) {
-        const daily = /per ?day/i.test(await res.text().catch(() => ""));
-        resting.set(model, Date.now() + (daily ? 3_600_000 : (Number(res.headers.get("retry-after")) || 30) * 1000));
+        const said = await res.text().catch(() => "");
+        const seconds = Number(res.headers.get("retry-after")) || Number(said.match(/"retryDelay":\s*"(\d+)/)?.[1]) || 15;
+        resting.set(model, Date.now() + (/per ?day/i.test(said) ? 3_600_000 : seconds * 1000));
       } else if (res.status === 404) resting.set(model, Date.now() + 600_000);
-      else if (res.status < 500) break; // a refused key or request is refused by every model
+      else if (res.status >= 500) resting.set(model, Date.now() + (deps.retryWaitMs ?? 2_000));
+      else throw new Unavailable(failure); // a refused key or request is refused by every model
     }
-    throw new Unavailable(failure);
   }
 
   async function run<T>(request: ModelRequest<T>, body: string, key: string): Promise<T> {

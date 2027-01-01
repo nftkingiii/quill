@@ -10,8 +10,8 @@ A Telegraph miner for text work. Google Gemini writes the answers; code checks t
   figure the text lacks is removed.
 - Supplied text is sent as data, apart from the instructions, which never change with it. That lowers the risk of
   prompt injection; it cannot remove it.
-- One model call per question (a second only if the first model is limited or down), repeats from a cache, and HTTP 503
-  with `Retry-After` when no model can answer.
+- One model call per question (more only if a model is limited or down), repeats from a cache, and HTTP 503 with
+  `Retry-After` when no model can answer in time.
 
 ## Run
 
@@ -25,7 +25,8 @@ npm run questions -- http://localhost:8080 [INTENT]
 ```
 
 `GEMINI_MODELS` (comma separated) overrides `gemini-3.5-flash-lite,gemini-3.1-flash-lite`; `GEMINI_PER_MINUTE` (default 10, at most 11) caps this
-process's share of the free allowance.
+process's calls a minute on each model. A question waits for room, and for a model that is briefly down, until its
+40-second deadline. `miners/quill-start.yaml` declares translation alone, for a first registration.
 
 ## Data
 

@@ -12,7 +12,7 @@ description: >
   a stand-in answer.
 base_url: https://quill.up.railway.app
 
-rate_limit_per_sec: 1
+rate_limit_per_sec: 3
 cache_ttl_sec: 0
 circuit_threshold: 5
 circuit_cooldown_seconds: 30
@@ -523,7 +523,7 @@ output_schema:
       description: "Lines of the thread"
     scores:
       type: object
-      description: "accuracy, relevance, citation_support, hallucination (0-10)"
+      description: "Those that apply of accuracy, relevance, instructions, citation_support, hallucination (0-10)"
     overall:
       type: number
       description: "0 to 10"

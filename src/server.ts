@@ -12,6 +12,7 @@ const model = createModel({
   perMinute: Number(process.env.GEMINI_PER_MINUTE) || undefined,
 });
 const yaml = readFileSync(fileURLToPath(new URL("../miners/quill.yaml", import.meta.url)), "utf8");
+const starter = readFileSync(fileURLToPath(new URL("../miners/quill-start.yaml", import.meta.url)), "utf8");
 const allowed = createLimiter(60);
 const about = {
   name: "Quill",
@@ -33,6 +34,7 @@ createServer({ maxHeaderSize: 128 * 1024 }, async (req, res) => {
     if (req.method !== "GET") return send(405, { error: "use GET" });
     if (path === "/health") return send(200, { ok: true, model_key: Boolean(process.env.GEMINI_API_KEY) });
     if (path === "/") return send(200, about);
+    if (path === "/quill-start.yaml") return send(200, starter, {}, "text/yaml");
     if (path === "/quill.yaml") return send(200, yaml, {}, "text/yaml");
     // Railway sets the last x-forwarded-for entry itself; earlier ones are the caller's to invent.
     const ip = String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() || req.socket.remoteAddress || "";
