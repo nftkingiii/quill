@@ -217,11 +217,40 @@ test("a reply that claims to act has the claim taken out", async () => {
 });
 
 test("like cases get like task scores", async () => {
-  const task = (what: string, met: string) => ({ summary: "Two of three.", criteria: [{ criterion: what, met, asked: 3, delivered: 2, evidence: "" }, { criterion: "format", met: "yes", asked: 0, delivered: 0, evidence: "" }] });
-  assert.equal((await call("/evaluate-task", { text: "fruits" }, task("three fruit names", "no"))).body.score, 75);
-  assert.equal((await call("/evaluate-task", { text: "risks" }, task("three risks", "partly"))).body.score, 75);
-  const wrong = { summary: "Wrong.", criteria: [{ criterion: "the sum", met: "no", asked: 1, delivered: 1, evidence: "" }] };
+  const task = (criterion: string, share: number) => ({ summary: "Two of three.", criteria: [{ criterion, asked: 3, right: 2, reason: "one is not", share, evidence: "" }, { criterion: "format", asked: 0, right: 0, reason: "", share: 1, evidence: "" }] });
+  // For counted items the model's own share does not matter.
+  assert.equal((await call("/evaluate-task", { text: "fruits" }, task("three fruit names", 0))).body.score, 83);
+  assert.equal((await call("/evaluate-task", { text: "risks" }, task("three risks", 1))).body.score, 83);
+  const wrong = { summary: "Wrong.", criteria: [{ criterion: "the sum", asked: 1, right: 0, reason: "5 is wrong", share: 0, evidence: "" }] };
   assert.equal((await call("/evaluate-task", { text: "2+2" }, wrong)).body.score, 0);
+});
+
+test("part of a requirement earns its share, with the reason", async () => {
+  const reply = { has_output: true, summary: "Two of three are fruits.", criteria: [{ criterion: "three fruits", asked: 3, right: 2, reason: "a car is not a fruit.", share: 0, evidence: "car" }] };
+  const { body } = await call("/evaluate-task", { text: "Task: list three fruits. Result: apple, car, banana" }, reply);
+  assert.equal(body.score, 67);
+  assert.match(body.answer, /three fruits: partly \(67%\), a car is not a fruit\./);
+});
+
+test("the output to judge may come in its own parameter", async () => {
+  const reply = { has_output: true, relevance: 10, accuracy: 10, instructions: null, citation_support: null, hallucination: 0, issues: [], summary: "Right." };
+  for (const name of ["output", "result", "response"]) {
+    const { sent } = await call("/evaluate-output", { prompt: "What is 2+3?", [name]: "5" }, reply);
+    assert.equal(sent[0]!.input.supplied_text, "Prompt: What is 2+3?\nOutput: 5");
+  }
+  const task = await call("/evaluate-task", { text: "Task: list three fruits.", output: "apple, fig, date" }, { summary: "Fine.", criteria: [{ criterion: "three fruits", asked: 3, right: 3, reason: "", share: 1, evidence: "fig" }] });
+  assert.equal(task.sent[0]!.input.supplied_text, "Task: list three fruits.\nOutput: apple, fig, date");
+  assert.equal(task.body.score, 100);
+  const held = await call("/evaluate-output", { text: "Prompt: hi. Output: hello there", output: "hello there" }, reply);
+  assert.equal(JSON.stringify(held.sent[0]!.input).split("hello there").length, 2);
+});
+
+test("with nothing to evaluate the score is nought", async () => {
+  const output = await call("/evaluate-output", { prompt: "What is 2+3?" }, { has_output: false, relevance: 10, accuracy: 10, instructions: 10, citation_support: null, hallucination: 0, issues: [], summary: "No output." });
+  assert.equal(output.body.overall, 0);
+  assert.match(output.body.answer, /No output was given/);
+  const task = await call("/evaluate-task", { text: "Task: list three fruits." }, { has_output: false, criteria: [{ criterion: "three fruits", asked: 0, right: 0, reason: "", share: 1, evidence: "" }], summary: "x" });
+  assert.equal(task.body.score, 0);
 });
 
 test("a criterion that does not apply is left out of the average", async () => {

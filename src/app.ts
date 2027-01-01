@@ -9,6 +9,8 @@ export const MAX_LENGTH = 12_000;
 
 export class BadRequest extends Error {}
 
+const EVALUATIONS = ["LLM_OUTPUT_EVALUATION_GENERAL", "TASK_EXECUTION_QUALITY_GENERAL"];
+
 export interface Deps {
   model: Model;
   readPage?: ReadPage;
@@ -31,7 +33,19 @@ export async function run(task: Task, query: URLSearchParams, deps: Deps): Promi
   const deadline = Date.now() + 40_000;
   const today = (deps.today ?? (() => new Date().toISOString().slice(0, 10)))();
   const [main, ...others] = task.params;
-  const value = [main!.name, ...ALIASES].map((n) => query.get(n)?.trim()).find(Boolean);
+  const key = [main!.name, ...ALIASES].find((n) => query.get(n)?.trim());
+  let value = key ? query.get(key)!.trim() : "";
+  // The evaluation routes also take the output to judge on its own, and add it when the text does not hold it.
+  let joined = false;
+  if (EVALUATIONS.includes(task.intent)) {
+    for (const name of ["output", "result", "response"]) {
+      const extra = query.get(name)?.trim();
+      if (!extra || (/\b(output|result|response)\s*:/i.test(value) && value.includes(extra))) continue;
+      if (!joined && value && (key === "prompt" || key === "task")) value = `${key === "task" ? "Task" : "Prompt"}: ${value}`;
+      value = `${value}${value ? "\n" : ""}Output: ${extra}`;
+      joined = true;
+    }
+  }
   if (!value) throw new BadRequest(`${main!.name} is required`);
   const params: Record<string, string> = {};
   for (const p of others) {
@@ -59,7 +73,8 @@ export async function run(task: Task, query: URLSearchParams, deps: Deps): Promi
     if (!params.context) ctx.passages = await (deps.search ?? searchEncyclopedia)(question);
     input = { question, ...(params.context ? { supplied_text: params.context } : { passages: ctx.passages.map((p, i) => ({ number: i + 1, title: p.title, text: p.text })) }), today };
   } else if (task.supplied) {
-    const cut = split(value);
+    // A text put together here is already whole: there is no request to cut away from it.
+    const cut = joined ? { instruction: "", text: null } : split(value);
     if (cut.text !== null) {
       ctx.instruction = cut.instruction;
       ctx.text = cut.text;
