@@ -193,7 +193,7 @@ export const TASKS: Task[] = [
   {
     intent: "KEYWORD_EXTRACTION_GENERAL", path: "/keywords", about: "Extracts keywords and keyphrases that stand in the text.", supplied: true,
     params: [{ name: "text", required: true, description: "The text, or the whole request with the text in it" }],
-    system: "List the most representative keywords and keyphrases of supplied_text, most important first, at most 12 unless the request asks for another number. Each must be copied exactly as it appears in the text.",
+    system: "Extract the keyphrases that say what supplied_text is about, most important first. Prefer the text's multi-word terms (two to four words: names, technical terms, noun phrases) over bare words; give a single word only when it is a term by itself. Leave out verbs with their objects, generic words, fragments, near-duplicates and anything peripheral: a short exact list beats a long one, usually 3 to 8. If the request states its own rule (how many, what length, how often a phrase must occur), apply that rule exactly and list every phrase that qualifies and no other. Each must be copied exactly as it appears in the text.",
     schema: obj({ keywords: list(S) }),
     build: (r, ctx) => {
       const seen = new Set<string>();
@@ -205,8 +205,13 @@ export const TASKS: Task[] = [
         return [{ keyword: at[0]!.text, start: at[0]!.start, end: at[0]!.end, count: at.length }];
       });
       if (!keywords.length) throw new Rejected("none of the model's keywords is in the text");
-      const answer = keywords.map((k) => k.keyword).join(", ");
-      return { answer, brief: clip(answer), keywords, text: ctx.text, confidence: 0.85, reason: "keywords chosen by the model; each was found in the text by code" };
+      // A word that only ever appears inside a longer listed phrase adds nothing, unless the request set its own rule.
+      const within = (a: string, b: string) => a.length < b.length && ` ${b.toLowerCase()} `.includes(` ${a.toLowerCase()} `);
+      const kept = ctx.instruction ? keywords : keywords.filter((k) => !keywords.some((o) => within(k.keyword, o.keyword) && k.count <= o.count));
+      const counted = /how (often|many times)|counts?\b|frequenc/i.test(ctx.instruction);
+      const listed = kept.map((k) => (counted ? `${k.keyword} (${k.count})` : k.keyword)).join(", ");
+      const answer = `Keyphrases: ${listed}.`;
+      return { answer, brief: clip(listed), keywords: kept, text: ctx.text, confidence: 0.85, reason: "keywords chosen by the model; each was found in the text by code" };
     },
     fields: { keywords: field("array", "keyword, start, end (first place, character offsets) and count"), text: field("string", "The text the offsets refer to") },
   },

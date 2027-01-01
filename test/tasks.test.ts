@@ -262,3 +262,16 @@ test("the starter YAML declares translation alone, with nothing blank", () => {
     if (/(:|: >)$/.test(l)) assert.ok(/^ */.exec(lines[i + 1] ?? "")![0].length > /^ *(- )?/.exec(l)![0].length - 1, l);
   });
 });
+
+test("keyphrases are listed as such, and a word found only inside a longer phrase is left out", async () => {
+  const text = "Night buses need charging depots. Drivers say charging depots are too far from night buses routes.";
+  const { body } = await call("/keywords", { text }, { keywords: ["charging depots", "depots", "night buses", "Drivers"] });
+  assert.equal(body.answer, "Keyphrases: charging depots, Night buses, Drivers.");
+});
+
+test("a request's own rule is sent with the text, and counts are given when asked", async () => {
+  const request = "List every two-word phrase that occurs twice and how often: Night buses need charging depots. Charging depots are far from night buses.";
+  const { body, sent } = await call("/keywords", { text: request }, { keywords: ["charging depots", "night buses"] });
+  assert.match(sent[0]!.input.request, /^List every two-word phrase/);
+  assert.equal(body.answer, "Keyphrases: charging depots (2), Night buses (2).");
+});
