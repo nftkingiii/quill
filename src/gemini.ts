@@ -35,9 +35,15 @@ export interface ModelDeps {
   retryWaitMs?: number;
   fetch?: typeof fetch;
   log?: (line: string) => void;
+  /** The clock and the wait, so a test can run a minute in no time. */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
 
-const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** The longest a question is held for a free slot, all its waits together. */
+export const MAX_QUEUE_MS = 20_000;
+const CACHE_MS = 3_600_000;
+const USED_UP = "the free model allowance for this minute is used up";
 
 export function createModel(deps: ModelDeps): Model {
   const fetcher = deps.fetch ?? fetch;
@@ -46,35 +52,62 @@ export function createModel(deps: ModelDeps): Model {
   // Google counts its free limit per model, and other services share it, so this process starts at most 11 a minute on each.
   const perMinute = Math.min(11, Math.max(1, deps.perMinute ?? 10));
   const timeoutMs = deps.timeoutMs ?? 20_000;
-  const cache = new Map<string, unknown>();
+  const clock = deps.now ?? Date.now;
+  const pause = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const cache = new Map<string, { answer: unknown; until: number }>();
   const asking = new Map<string, Promise<unknown>>();
   const resting = new Map<string, number>();
   const started = new Map<string, number[]>();
 
   /**
-   * Asks until one model answers or the deadline is near: each question goes to the first model that has room in its
-   * minute and is not resting, and waits for one when none has. A limit or an outage rests that model and moves on.
+   * Books the earliest free slot on any model that is not resting, if it comes within `patience`. A slot may lie in the
+   * future; booking it is what queues the question, so those who came first are served first.
+   */
+  function book(patience: number, last: string): { model: string; at: number } | { wait: number } {
+    const now = clock();
+    const next = models
+      .map((model) => {
+        const window = (started.get(model) ?? []).filter((t) => now - t < 60_000);
+        started.set(model, window);
+        const free = window.length >= perMinute ? window[window.length - perMinute]! + 60_000 : 0;
+        return { model, at: Math.max(now, resting.get(model) ?? 0, free) };
+      })
+      .sort((a, b) => a.at - b.at || Number(a.model === last) - Number(b.model === last))[0]!;
+    if (next.at - now > patience) return { wait: next.at - now };
+    const window = started.get(next.model)!;
+    window.push(next.at);
+    window.sort((a, b) => a - b);
+    return next;
+  }
+
+  /**
+   * Gets one reply. A used-up minute is not a failure: the question tries the other models, then waits for a slot, for
+   * at most MAX_QUEUE_MS altogether. Any other failure is tried once more and no further, which spares the daily limit.
    */
   async function call(body: string, deadline: number): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
-    let failure = "the free model allowance for this minute is used up";
+    let failure = USED_UP;
     let last = "";
+    let waited = 0;
+    let failed = 0;
     for (let tries = 0; ; ) {
-      const now = Date.now();
-      const next = models
-        .map((model) => {
-          const window = (started.get(model) ?? []).filter((t) => now - t < 60_000);
-          started.set(model, window);
-          return { model, at: Math.max(now, resting.get(model) ?? 0, window.length >= perMinute ? window[0]! + 60_000 : 0) };
-        })
-        .sort((a, b) => a.at - b.at || Number(a.model === last) - Number(b.model === last))[0]!;
-      const left = Math.min(timeoutMs, deadline - now);
-      if (tries >= 6 || next.at > deadline - 4_000 || left < 1_000) throw new Unavailable(failure, Math.max(1, Math.ceil((next.at - now) / 1000)));
-      if (next.at > now) {
-        await pause(Math.min(next.at - now, 500));
-        continue;
+      // A slot is no use unless it leaves the model a few seconds before the caller gives up.
+      const slot = book(Math.min(MAX_QUEUE_MS - waited, deadline - clock() - 4_000), last);
+      if (!("model" in slot)) throw new Unavailable(failure, Math.max(1, Math.ceil(slot.wait / 1000)));
+      const { model, at } = slot;
+      const hold = at - clock();
+      if (hold > 0) {
+        await pause(hold);
+        waited += hold;
+        // The model hit a limit or went down while this question was queued for it: give the slot back and look again.
+        if ((resting.get(model) ?? 0) > at) {
+          const window = started.get(model)!;
+          const mine = window.indexOf(at);
+          if (mine >= 0) window.splice(mine, 1);
+          continue;
+        }
       }
-      const { model } = next;
-      started.get(model)!.push(now);
+      const left = Math.min(timeoutMs, deadline - clock());
+      if (left < 1_000) throw new Unavailable(failure);
       last = model;
       tries++;
       let res: Response;
@@ -92,7 +125,8 @@ export function createModel(deps: ModelDeps): Model {
       } catch (e) {
         failure = `${model} ${(e as Error).name === "TimeoutError" ? "timed out" : "did not answer"}`;
         log(`gemini ${failure}`);
-        resting.set(model, Date.now() + (deps.retryWaitMs ?? 2_000));
+        resting.set(model, clock() + (deps.retryWaitMs ?? 2_000));
+        if (++failed > 1) throw new Unavailable(failure);
         continue;
       }
       failure = `${model} HTTP ${res.status}`;
@@ -100,10 +134,13 @@ export function createModel(deps: ModelDeps): Model {
       if (res.status === 429) {
         const said = await res.text().catch(() => "");
         const seconds = Number(res.headers.get("retry-after")) || Number(said.match(/"retryDelay":\s*"(\d+)/)?.[1]) || 15;
-        resting.set(model, Date.now() + (/per ?day/i.test(said) ? 3_600_000 : seconds * 1000));
-      } else if (res.status === 404) resting.set(model, Date.now() + 600_000);
-      else if (res.status >= 500) resting.set(model, Date.now() + (deps.retryWaitMs ?? 2_000));
-      else throw new Unavailable(failure); // a refused key or request is refused by every model
+        resting.set(model, clock() + (/per ?day/i.test(said) ? 3_600_000 : seconds * 1000));
+        if (tries >= 6) throw new Unavailable(failure);
+        continue;
+      }
+      if (res.status !== 404 && res.status < 500) throw new Unavailable(failure); // a refused key or request is refused by every model
+      resting.set(model, clock() + (res.status === 404 ? 600_000 : (deps.retryWaitMs ?? 2_000)));
+      if (++failed > 1) throw new Unavailable(failure);
     }
   }
 
@@ -118,7 +155,8 @@ export function createModel(deps: ModelDeps): Model {
       throw new Rejected("the model reply was not readable");
     }
     const answer = request.accept(reply);
-    cache.set(key, answer);
+    cache.delete(key);
+    cache.set(key, { answer, until: clock() + CACHE_MS });
     if (cache.size > 500) cache.delete(cache.keys().next().value!);
     return answer;
   }
@@ -131,7 +169,8 @@ export function createModel(deps: ModelDeps): Model {
       generationConfig: { temperature: 0, maxOutputTokens: 8192, responseMimeType: "application/json", responseSchema: request.schema },
     });
     const key = createHash("sha256").update(body).digest("hex");
-    if (cache.has(key)) return cache.get(key) as T;
+    const kept = cache.get(key);
+    if (kept && kept.until > clock()) return kept.answer as T;
     let mine = asking.get(key) as Promise<T> | undefined;
     if (!mine) {
       mine = run(request, body, key).finally(() => asking.delete(key));

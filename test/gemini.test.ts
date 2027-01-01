@@ -73,11 +73,102 @@ test("fifteen questions at once are all answered, across the two models", async 
   assert.equal(sent.filter((s) => s.url.includes("3.5")).length, 10);
 });
 
-test("a caller waits for a model that is briefly down or limited", async () => {
-  const down = fake((s, n) => (n <= 3 ? new Response("", { status: 503 }) : { ok: n }), { retryWaitMs: 20 });
-  assert.deepEqual(await ask(down.model), { ok: 4 });
-  const limited = fake((s, n) => (n <= 2 ? new Response('{"retryDelay": "1s"}', { status: 429 }) : { ok: n }));
-  const from = Date.now();
-  assert.deepEqual(await ask(limited.model), { ok: 3 });
-  assert.ok(Date.now() - from >= 900);
+/** Time that only moves when everyone is waiting for it. */
+function stubbed() {
+  let now = 1_000_000;
+  const sleepers: { at: number; wake: () => void }[] = [];
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+  return {
+    now: () => now,
+    sleep: (ms: number) => new Promise<void>((wake) => void sleepers.push({ at: now + ms, wake })),
+    /** Moves to `at`, waking each sleeper on the way at its own time. */
+    async to(at: number) {
+      for (;;) {
+        for (let i = 0; i < 20; i++) await settle();
+        sleepers.sort((a, b) => a.at - b.at);
+        if (!sleepers.length || sleepers[0]!.at > at) break;
+        const next = sleepers.shift()!;
+        now = Math.max(now, next.at);
+        next.wake();
+      }
+      now = Math.max(now, at);
+    },
+  };
+}
+
+function timed(answer: Parameters<typeof fake>[0] = () => ({ ok: 1 }), more: Parameters<typeof fake>[1] = {}) {
+  const time = stubbed();
+  const from = time.now();
+  const at: number[] = [];
+  const client = fake((s, n) => (at.push(time.now() - from), answer(s, n)), { now: time.now, sleep: time.sleep, ...more });
+  const put = (input: unknown) =>
+    client.model({ system: "s", input, schema: {}, accept: (r) => r, deadline: time.now() + 40_000 })
+      .then(() => "ok", (e: Unavailable) => e.message);
+  return { ...client, time, from, at, put };
+}
+
+test("thirty questions in a minute are all answered when slots come free within 20 seconds", async () => {
+  const { put, time, from, at } = timed();
+  const out = Array.from({ length: 20 }, (_, n) => put(n));
+  await time.to(from + 45_000);
+  out.push(...Array.from({ length: 10 }, (_, n) => put(20 + n)));
+  await time.to(from + 70_000);
+  assert.deepEqual(await Promise.all(out), Array(30).fill("ok"));
+  assert.deepEqual(at.slice(20), Array(10).fill(60_000));
+});
+
+test("a queued question keeps its place ahead of later ones, and no minute holds more than the allowance", async () => {
+  const { put, time, from, at, sent } = timed(undefined, { perMinute: 1 });
+  const first = [put("a"), put("b")];
+  await time.to(from + 45_000);
+  const queued = [put("c"), put("d")];
+  await time.to(from + 50_000);
+  const late = put("e");
+  await time.to(from + 130_000);
+  assert.deepEqual(await Promise.all([...first, ...queued]), Array(4).fill("ok"));
+  assert.match(await late, /allowance/);
+  assert.deepEqual(sent.map((s) => s.input), ["a", "b", "c", "d"]);
+  assert.deepEqual(at, [0, 0, 60_000, 60_000]);
+});
+
+test("a slot more than 20 seconds away is refused at once", async () => {
+  const { put, sent } = timed();
+  const out = await Promise.all(Array.from({ length: 30 }, (_, n) => put(n)));
+  assert.equal(out.filter((o) => o === "ok").length, 20);
+  assert.equal(sent.length, 20);
+});
+
+test("a short limit from Google is waited out, but never past 20 seconds in all", async () => {
+  const wait = (s: string) => new Response(`{"retryDelay": "${s}"}`, { status: 429 });
+  const short = timed((_, n) => (n <= 2 ? wait("5s") : { ok: n }));
+  const one = short.put("a");
+  await short.time.to(short.from + 30_000);
+  assert.equal(await one, "ok");
+  assert.deepEqual(short.at, [0, 0, 5_000]);
+  const long = timed(() => wait("12s"));
+  const two = long.put("a");
+  await long.time.to(long.from + 30_000);
+  assert.match(await two, /HTTP 429/);
+  assert.deepEqual(long.at, [0, 0, 12_000, 12_000]);
+});
+
+test("any other failure is tried once more and no further", async () => {
+  for (const status of [500, 503, 404]) {
+    const { put, time, from, sent } = timed(() => new Response("", { status }));
+    const out = put("a");
+    await time.to(from + 30_000);
+    assert.match(await out, new RegExp(`HTTP ${status}`));
+    assert.equal(sent.length, 2);
+  }
+});
+
+test("an answer is kept for an hour", async () => {
+  const { put, time, from, sent } = timed();
+  await put("a");
+  await time.to(from + 3_599_000);
+  await put("a");
+  assert.equal(sent.length, 1);
+  await time.to(from + 3_601_000);
+  await put("a");
+  assert.equal(sent.length, 2);
 });
